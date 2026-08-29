@@ -40,18 +40,40 @@ class SSD130xI2CTransport
         i2c_address_ = config.i2c_address;
         i2c_.Init(config.i2c_config);
     };
+    // LOCAL PATCH (not stock libDaisy): the original 1000ms-per-byte
+    // timeout with no failure limit means one glitched I2C byte can block
+    // this call -- and with it the whole single-threaded main loop that
+    // also reads the encoder/buttons/pot -- for up to 1024 * 1000ms
+    // (~17 minutes) on a full-frame SendData(). 20ms is still >100x
+    // headroom over a real transfer (microseconds at 400kHz+), and
+    // bailing out after a few consecutive failures keeps a genuinely
+    // broken/disconnected display from hanging the pedal at all, at the
+    // cost of that frame being incomplete/garbled until the bus recovers.
+    static constexpr uint32_t kTransmitTimeoutMs   = 20;
+    static constexpr int      kMaxConsecutiveFails = 4;
+
     void SendCommand(uint8_t cmd)
     {
         uint8_t buf[2] = {0X00, cmd};
-        i2c_.TransmitBlocking(i2c_address_, buf, 2, 1000);
+        i2c_.TransmitBlocking(i2c_address_, buf, 2, kTransmitTimeoutMs);
     };
 
     void SendData(uint8_t* buff, size_t size)
     {
+        int fails = 0;
         for(size_t i = 0; i < size; i++)
         {
             uint8_t buf[2] = {0X40, buff[i]};
-            i2c_.TransmitBlocking(i2c_address_, buf, 2, 1000);
+            auto    result = i2c_.TransmitBlocking(i2c_address_, buf, 2, kTransmitTimeoutMs);
+            if(result != daisy::I2CHandle::Result::OK)
+            {
+                if(++fails >= kMaxConsecutiveFails)
+                    return; // bus looks stuck -- give up on this frame rather than hang
+            }
+            else
+            {
+                fails = 0;
+            }
         }
     };
 

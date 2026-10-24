@@ -21,6 +21,7 @@
 #include "ff_gen_drv.h"
 #include "util/sd_diskio.h"
 #include "stm32h7xx_hal.h"
+#include <string.h>
 
 
 /* Private typedef -----------------------------------------------------------*/
@@ -136,7 +137,7 @@ DSTATUS SD_status(BYTE lun)
   * @param  count: Number of sectors to read (1..128)
   * @retval DRESULT: Operation result
   */
-DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
+static DRESULT SD_read_dma(BYTE *buff, DWORD sector, UINT count)
 {
     DRESULT res = RES_ERROR;
     ReadStatus  = 0;
@@ -194,7 +195,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
   * @retval DRESULT: Operation result
   */
 #if _USE_WRITE == 1
-DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
+static DRESULT SD_write_dma(const BYTE *buff, DWORD sector, UINT count)
 {
     DRESULT res = RES_ERROR;
     WriteStatus = 0;
@@ -247,6 +248,53 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
     }
 
     return res;
+}
+#endif /* _USE_WRITE == 1 */
+
+/*
+ * The SDMMC's internal DMA (IDMA) ignores the low two bits of its buffer
+ * address, so a transfer to/from a buffer that isn't 4-byte aligned lands
+ * shifted -- a read overwrites up to 3 bytes before the buffer and
+ * misplaces the whole sector, a write sends shifted data to the card.
+ * FatFs hands the driver user buffers directly for whole-sector transfers
+ * (at buff + however many bytes the partial first sector took), so any
+ * f_read()/f_write() of 512+ bytes starting at an awkward file offset hit
+ * this. Unaligned transfers therefore go one sector at a time through an
+ * aligned scratch sector -- the same approach as ST's own
+ * sd_diskio_dma_template.c (ENABLE_SCRATCH_BUFFER), which this driver had
+ * left out. Aligned buffers keep the direct multi-sector path.
+ */
+static uint8_t sd_scratch[BLOCKSIZE] __attribute__((aligned(32)));
+
+DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
+{
+    (void)lun;
+    if(((uint32_t)buff & 3) == 0)
+        return SD_read_dma(buff, sector, count);
+    for(UINT i = 0; i < count; i++)
+    {
+        DRESULT res = SD_read_dma(sd_scratch, sector + i, 1);
+        if(res != RES_OK)
+            return res;
+        memcpy(buff + i * BLOCKSIZE, sd_scratch, BLOCKSIZE);
+    }
+    return RES_OK;
+}
+
+#if _USE_WRITE == 1
+DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
+{
+    (void)lun;
+    if(((uint32_t)buff & 3) == 0)
+        return SD_write_dma(buff, sector, count);
+    for(UINT i = 0; i < count; i++)
+    {
+        memcpy(sd_scratch, buff + i * BLOCKSIZE, BLOCKSIZE);
+        DRESULT res = SD_write_dma(sd_scratch, sector + i, 1);
+        if(res != RES_OK)
+            return res;
+    }
+    return RES_OK;
 }
 #endif /* _USE_WRITE == 1 */
 

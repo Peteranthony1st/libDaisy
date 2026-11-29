@@ -80,10 +80,10 @@ bool MidiParser::Parse(uint8_t byte, MidiEvent* event_out)
                 incoming_message_.type    = running_status_;
                 incoming_message_.data[0] = byte & kDataByteMask;
                 //check for single byte running status, really this only applies to channel pressure though
+                //(running status is only ever a channel message: a System
+                //Common's sc_type left from before doesn't count)
                 if(running_status_ == ChannelPressure
-                   || running_status_ == ProgramChange
-                   || incoming_message_.sc_type == MTCQuarterFrame
-                   || incoming_message_.sc_type == SongSelect)
+                   || running_status_ == ProgramChange)
                 {
                     //Send the single byte update
                     pstate_ = ParserEmpty;
@@ -103,10 +103,16 @@ bool MidiParser::Parse(uint8_t byte, MidiEvent* event_out)
             if((byte & kStatusByteMask) == 0)
             {
                 incoming_message_.data[0] = byte & kDataByteMask;
-                if(running_status_ == ChannelPressure
-                   || running_status_ == ProgramChange
-                   || incoming_message_.sc_type == MTCQuarterFrame
-                   || incoming_message_.sc_type == SongSelect)
+                // One data byte or two, by the message in hand: a System
+                // Common's by its own type (Song Position has two), a
+                // channel message's by running status.
+                const bool system_common
+                    = incoming_message_.type == SystemCommon;
+                if(system_common
+                       ? (incoming_message_.sc_type == MTCQuarterFrame
+                          || incoming_message_.sc_type == SongSelect)
+                       : (running_status_ == ChannelPressure
+                          || running_status_ == ProgramChange))
                 {
                     //these are just one data byte, so we short circuit back to start
                     pstate_ = ParserEmpty;
@@ -122,7 +128,7 @@ bool MidiParser::Parse(uint8_t byte, MidiEvent* event_out)
                 }
 
                 //ChannelModeMessages (reserved Control Changes)
-                if(running_status_ == ControlChange
+                if(!system_common && running_status_ == ControlChange
                    && incoming_message_.data[0] > 119)
                 {
                     incoming_message_.type    = ChannelMode;
@@ -143,7 +149,7 @@ bool MidiParser::Parse(uint8_t byte, MidiEvent* event_out)
                 incoming_message_.data[1] = byte & kDataByteMask;
 
                 //velocity 0 NoteOns are NoteOffs
-                if(running_status_ == NoteOn && incoming_message_.data[1] == 0)
+                if(incoming_message_.type == NoteOn && incoming_message_.data[1] == 0)
                 {
                     incoming_message_.type = NoteOff;
                 }

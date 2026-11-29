@@ -256,7 +256,10 @@ void MidiUsbTransport::Impl::MidiToUsbSingle(uint8_t* buffer, size_t size)
             if(size != 1)
                 return; // error
 
-            tx_buffer_[tx_ptr_ + 0] = 0x05;
+            // CIN 0xF for real-time (clock, Start, Stop...): 0x5 is for a
+            // single-byte System Common message, and hosts drop
+            // real-time bytes sent under it (macOS does).
+            tx_buffer_[tx_ptr_ + 0] = buffer[0] >= 0xF8 ? 0x0F : 0x05;
             tx_buffer_[tx_ptr_ + 1] = buffer[0];
             tx_buffer_[tx_ptr_ + 2] = 0;
             tx_buffer_[tx_ptr_ + 3] = 0;
